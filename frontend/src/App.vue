@@ -1,0 +1,252 @@
+<script>
+const storageKey = 'bili_downloader_sessdata'
+
+export default {
+  data() {
+    return {
+      sessdata: localStorage.getItem(storageKey) || '',
+      url: '',
+      auth: null,
+      parsed: null,
+      streams: null,
+      selectedItemId: null,
+      selectedVideoId: '',
+      selectedAudioId: '',
+      selectedDirectId: '',
+      qn: 80,
+      busy: false,
+      message: '',
+      error: ''
+    }
+  },
+  computed: {
+    selectedItem() {
+      return this.parsed?.items?.find(item => item.itemId === this.selectedItemId) || null
+    },
+    selectedVideo() {
+      return this.streams?.videoStreams?.find(stream => stream.id === this.selectedVideoId) || null
+    },
+    selectedAudio() {
+      return this.streams?.audioStreams?.find(stream => stream.id === this.selectedAudioId) || null
+    },
+    selectedDirect() {
+      return this.streams?.directStreams?.find(stream => stream.id === this.selectedDirectId) || null
+    },
+    canDownload() {
+      if (!this.streams) return false
+      if (this.streams.requiresMerge) return Boolean(this.selectedVideo && this.selectedAudio)
+      return Boolean(this.selectedDirect || this.selectedVideo)
+    }
+  },
+  watch: {
+    sessdata(value) {
+      localStorage.setItem(storageKey, value)
+    }
+  },
+  methods: {
+    clearCookie() {
+      this.sessdata = ''
+      this.auth = null
+      localStorage.removeItem(storageKey)
+    },
+    async api(path, body) {
+      const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+      const contentType = response.headers.get('content-type') || ''
+      if (!response.ok) {
+        const payload = contentType.includes('application/json') ? await response.json() : { error: await response.text() }
+        throw new Error(payload.error || `请求失败：${response.status}`)
+      }
+      return response.json()
+    },
+    async checkAuth() {
+      await this.run(async () => {
+        this.auth = await this.api('/api/auth/check', { sessdata: this.sessdata })
+        this.message = this.auth.login ? `已识别账号：${this.auth.uname}` : 'Cookie 可用，但当前未登录'
+      })
+    },
+    async parseVideo() {
+      await this.run(async () => {
+        this.parsed = await this.api('/api/videos/parse', { url: this.url, sessdata: this.sessdata })
+        this.streams = null
+        this.selectedItemId = this.parsed.defaultItemId
+        this.message = `已解析：${this.parsed.title}`
+      })
+    },
+    async loadStreams() {
+      if (!this.selectedItem) return
+      await this.run(async () => {
+        const item = this.selectedItem
+        this.streams = await this.api('/api/videos/streams', {
+          url: this.url,
+          sessdata: this.sessdata,
+          itemId: item.itemId,
+          cid: item.cid,
+          aid: item.aid,
+          bvid: item.bvid,
+          epId: item.epId,
+          qn: Number(this.qn),
+          fnval: 4048
+        })
+        this.selectedVideoId = this.streams.videoStreams?.[0]?.id || ''
+        this.selectedAudioId = this.streams.audioStreams?.[0]?.id || ''
+        this.selectedDirectId = this.streams.directStreams?.[0]?.id || ''
+        this.message = '已获取可用流'
+      })
+    },
+    async download() {
+      const video = this.streams.requiresMerge ? this.selectedVideo : (this.selectedDirect || this.selectedVideo)
+      const audio = this.streams.requiresMerge ? this.selectedAudio : null
+      if (!video) return
+
+      await this.run(async () => {
+        const response = await fetch('/api/download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessdata: this.sessdata,
+            filename: `${this.parsed?.title || 'bili-video'}-${this.selectedItem?.title || 'part'}.mp4`,
+            videoUrl: video.url,
+            audioUrl: audio?.url || ''
+          })
+        })
+        if (!response.ok) {
+          const contentType = response.headers.get('content-type') || ''
+          const payload = contentType.includes('application/json') ? await response.json() : { error: await response.text() }
+          throw new Error(payload.error || `下载失败：${response.status}`)
+        }
+        const blob = await response.blob()
+        const name = this.filenameFromDisposition(response.headers.get('content-disposition')) || 'download.mp4'
+        const objectUrl = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = name
+        link.click()
+        URL.revokeObjectURL(objectUrl)
+        this.message = '下载已开始'
+      })
+    },
+    filenameFromDisposition(header) {
+      if (!header) return ''
+      const match = header.match(/filename="([^"]+)"/)
+      return match?.[1] || ''
+    },
+    async run(task) {
+      this.busy = true
+      this.error = ''
+      this.message = ''
+      try {
+        await task()
+      } catch (error) {
+        this.error = error.message || '操作失败'
+      } finally {
+        this.busy = false
+      }
+    }
+  }
+}
+</script>
+
+<template>
+  <main class="shell">
+    <section class="topbar">
+      <div>
+        <p class="eyebrow">Bili Downloader</p>
+        <h1>视频解析下载工作台</h1>
+      </div>
+      <button class="ghost" @click="clearCookie">清除 Cookie</button>
+    </section>
+
+    <section class="panel">
+      <label>SESSDATA</label>
+      <textarea v-model.trim="sessdata" rows="3" placeholder="输入完整 Cookie 或仅 SESSDATA 值"></textarea>
+      <div class="actions">
+        <button @click="checkAuth" :disabled="busy || !sessdata">校验账号</button>
+        <span v-if="auth" class="badge">{{ auth.login ? auth.uname : '未登录' }} {{ auth.vipLabel }}</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <label>视频链接</label>
+      <input v-model.trim="url" placeholder="BV / av / ep / ss / bilibili 链接" />
+      <div class="actions">
+        <button @click="parseVideo" :disabled="busy || !sessdata || !url">解析视频</button>
+        <button class="secondary" @click="loadStreams" :disabled="busy || !selectedItem">获取流</button>
+      </div>
+    </section>
+
+    <p v-if="message" class="notice">{{ message }}</p>
+    <p v-if="error" class="error">{{ error }}</p>
+
+    <section v-if="parsed" class="video">
+      <img v-if="parsed.cover" :src="parsed.cover" alt="" />
+      <div>
+        <p class="eyebrow">{{ parsed.type }}</p>
+        <h2>{{ parsed.title }}</h2>
+        <label>分 P / 剧集</label>
+        <select v-model="selectedItemId">
+          <option v-for="item in parsed.items" :key="item.itemId" :value="item.itemId">
+            {{ item.index }}. {{ item.title }}
+          </option>
+        </select>
+      </div>
+    </section>
+
+    <section v-if="parsed" class="panel compact">
+      <label>期望清晰度</label>
+      <select v-model="qn">
+        <option :value="127">8K</option>
+        <option :value="120">4K</option>
+        <option :value="116">1080P60</option>
+        <option :value="112">1080P+</option>
+        <option :value="80">1080P</option>
+        <option :value="64">720P</option>
+        <option :value="32">480P</option>
+        <option :value="16">360P</option>
+      </select>
+    </section>
+
+    <section v-if="streams" class="streams">
+      <div v-if="streams.formats.length" class="formats">
+        <span v-for="format in streams.formats" :key="format.quality" class="chip">
+          {{ format.description || format.display || format.quality }}
+        </span>
+      </div>
+
+      <div v-if="streams.directStreams.length" class="panel">
+        <label>单流 MP4/FLV</label>
+        <select v-model="selectedDirectId">
+          <option v-for="stream in streams.directStreams" :key="stream.id" :value="stream.id">
+            {{ stream.label }} {{ stream.size ? Math.round(stream.size / 1024 / 1024) + 'MB' : '' }}
+          </option>
+        </select>
+      </div>
+
+      <div v-if="streams.videoStreams.length" class="grid">
+        <div class="panel">
+          <label>视频流</label>
+          <select v-model="selectedVideoId">
+            <option v-for="stream in streams.videoStreams" :key="stream.id" :value="stream.id">
+              {{ stream.label }} {{ stream.frameRate }}
+            </option>
+          </select>
+        </div>
+        <div class="panel">
+          <label>音频流</label>
+          <select v-model="selectedAudioId">
+            <option v-for="stream in streams.audioStreams" :key="stream.id" :value="stream.id">
+              {{ stream.label }} {{ stream.codecs }}
+            </option>
+          </select>
+        </div>
+      </div>
+
+      <button class="download" @click="download" :disabled="busy || !canDownload">
+        {{ streams.requiresMerge ? '合并并下载 MP4' : '下载' }}
+      </button>
+    </section>
+  </main>
+</template>

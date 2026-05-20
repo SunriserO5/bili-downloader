@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -33,7 +34,7 @@ public class VideoResolver {
         if (token.kind() == VideoUrlParser.VideoKind.PGC || request.epId() != null) {
             long epId = required(request.epId() == null ? token.epId() : request.epId(), "缺少 ep_id");
             long cid = required(request.cid(), "缺少 cid");
-            root = biliClient.pgcPlayUrl(request.sessdata(), epId, cid, request.qn(), request.fnval());
+            root = biliClient.pgcPlayUrl(request.sessdata(), epId, cid, request.aid(), request.bvid(), request.qn(), request.fnval());
         } else {
             long cid = required(request.cid(), "缺少 cid");
             String bvid = request.bvid() == null ? token.bvid() : request.bvid();
@@ -151,11 +152,13 @@ public class VideoResolver {
                     strings(durl.path("backup_url"))
             ));
         }
+        direct.sort(streamComparator());
 
         List<MediaStream> videos = new ArrayList<>();
         for (JsonNode video : data.path("dash").path("video")) {
             videos.add(media("video", video, videos.size()));
         }
+        videos.sort(streamComparator());
         List<MediaStream> audios = new ArrayList<>();
         JsonNode audioNode = data.path("dash").path("audio");
         if (audioNode.isArray()) {
@@ -163,8 +166,24 @@ public class VideoResolver {
                 audios.add(media("audio", audio, audios.size()));
             }
         }
+        audios.sort(streamComparator());
 
         return new StreamsResponse(type, !videos.isEmpty() && !audios.isEmpty(), formats, videos, audios, direct);
+    }
+
+    private Comparator<MediaStream> streamComparator() {
+        return Comparator
+                .comparingInt((MediaStream stream) -> value(stream.quality())).reversed()
+                .thenComparing(Comparator.comparingInt((MediaStream stream) -> value(stream.height())).reversed())
+                .thenComparing(Comparator.comparingLong((MediaStream stream) -> value(stream.bandwidth())).reversed());
+    }
+
+    private int value(Integer value) {
+        return value == null ? 0 : value;
+    }
+
+    private long value(Long value) {
+        return value == null ? 0 : value;
     }
 
     private MediaStream media(String kind, JsonNode node, int index) {

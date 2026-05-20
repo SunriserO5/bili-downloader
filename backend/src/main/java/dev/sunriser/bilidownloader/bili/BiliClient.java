@@ -58,9 +58,17 @@ public class BiliClient {
         return get("https://api.bilibili.com/pgc/view/web/season", Map.of("season_id", seasonId), sessdata, false);
     }
 
-    public JsonNode pgcPlayUrl(String sessdata, long epId, long cid, Integer qn, Integer fnval) {
+    public JsonNode pgcPlayUrl(String sessdata, long epId, long cid, Long aid, String bvid, Integer qn, Integer fnval) {
         Map<String, Object> params = playParams(cid, qn, fnval);
         params.put("ep_id", epId);
+        if (aid != null && aid > 0) {
+            params.put("avid", aid);
+        }
+        if (bvid != null && !bvid.isBlank()) {
+            params.put("bvid", bvid);
+        }
+        params.put("from_client", "BROWSER");
+        params.put("drm_tech_type", 2);
         return get("https://api.bilibili.com/pgc/player/web/playurl", params, sessdata, false);
     }
 
@@ -72,6 +80,7 @@ public class BiliClient {
         params.put("fnval", fnval == null ? 4048 : fnval);
         params.put("fourk", 1);
         params.put("otype", "json");
+        params.put("platform", "pc");
         return params;
     }
 

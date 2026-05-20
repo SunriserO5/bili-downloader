@@ -10,7 +10,19 @@ public final class DownloadDtos {
             @NotBlank String sessdata,
             @NotBlank String filename,
             @NotBlank String videoUrl,
-            String audioUrl
+            String audioUrl,
+            String jobId
+    ) {
+    }
+
+    public record DownloadProgress(
+            String jobId,
+            String stage,
+            long received,
+            long total,
+            boolean active,
+            boolean complete,
+            boolean canceled
     ) {
     }
 }

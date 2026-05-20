@@ -129,6 +129,10 @@ button:disabled {
   border: 1px solid #c9d3df;
 }
 
+.danger {
+  background: #b42318;
+}
+
 .download {
   width: 100%;
   margin-top: 12px;
@@ -203,6 +207,18 @@ button:disabled {
   position: absolute;
   left: -38%;
   animation: progress-slide 1.2s ease-in-out infinite;
+}
+
+.progress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.hint {
+  margin: -2px 0 10px;
+  color: #697586;
+  font-size: 13px;
 }
 
 @keyframes progress-slide {

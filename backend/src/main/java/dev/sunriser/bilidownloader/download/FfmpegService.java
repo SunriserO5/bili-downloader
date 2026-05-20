@@ -5,6 +5,8 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 @Service
 public class FfmpegService {
@@ -18,7 +20,7 @@ public class FfmpegService {
         return available;
     }
 
-    public void merge(Path video, Path audio, Path output) throws IOException, InterruptedException {
+    public void merge(Path video, Path audio, Path output, BooleanSupplier canceled) throws IOException, InterruptedException {
         List<String> command = List.of(
                 "ffmpeg",
                 "-y",
@@ -31,7 +33,13 @@ public class FfmpegService {
         Process process = new ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start();
-        int code = process.waitFor();
+        while (!process.waitFor(250, TimeUnit.MILLISECONDS)) {
+            if (canceled.getAsBoolean()) {
+                process.destroyForcibly();
+                throw new IOException("下载已取消");
+            }
+        }
+        int code = process.exitValue();
         if (code != 0) {
             throw new IOException("ffmpeg 合并失败，退出码 " + code);
         }

@@ -4,6 +4,7 @@ import dev.sunriser.bilidownloader.api.ApiException;
 import dev.sunriser.bilidownloader.bili.CredentialUtils;
 import dev.sunriser.bilidownloader.config.BiliProperties;
 import dev.sunriser.bilidownloader.model.DownloadDtos.DownloadRequest;
+import dev.sunriser.bilidownloader.model.DownloadDtos.DownloadProgress;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -26,14 +28,16 @@ import java.util.UUID;
 public class DownloadService {
     private final BiliProperties properties;
     private final FfmpegService ffmpegService;
+    private final DownloadProgressService progressService;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
             .connectTimeout(Duration.ofSeconds(20))
             .build();
 
-    public DownloadService(BiliProperties properties, FfmpegService ffmpegService) {
+    public DownloadService(BiliProperties properties, FfmpegService ffmpegService, DownloadProgressService progressService) {
         this.properties = properties;
         this.ffmpegService = ffmpegService;
+        this.progressService = progressService;
     }
 
     public void download(DownloadRequest request, HttpServletResponse response) throws IOException, InterruptedException {
@@ -46,15 +50,27 @@ public class DownloadService {
         proxySingle(request, response);
     }
 
+    public DownloadProgress progress(String jobId) {
+        return progressService.snapshot(jobId);
+    }
+
+    public DownloadProgress cancel(String jobId) {
+        progressService.cancel(jobId);
+        return progressService.snapshot(jobId);
+    }
+
     private void proxySingle(DownloadRequest request, HttpServletResponse response) throws IOException, InterruptedException {
         HttpResponse<InputStream> remote = send(request.videoUrl(), request.sessdata());
         ensureSuccess(remote.statusCode());
+        long total = contentLength(remote);
+        progressService.start(request.jobId(), "代理下载视频流", total);
         response.setStatus(HttpStatus.OK.value());
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, contentDisposition(filename(request.filename())));
         response.setContentType(remote.headers().firstValue("content-type").orElse("application/octet-stream"));
         remote.headers().firstValue("content-length").ifPresent(length -> response.setHeader(HttpHeaders.CONTENT_LENGTH, length));
         try (InputStream body = remote.body()) {
-            body.transferTo(response.getOutputStream());
+            copyWithProgress(body, response.getOutputStream(), request.jobId());
+            progressService.complete(request.jobId(), "下载完成");
         }
     }
 
@@ -69,14 +85,20 @@ public class DownloadService {
         Path output = dir.resolve("output.mp4");
         String downloadName = filename(request.filename());
         try {
-            downloadToFile(request.videoUrl(), request.sessdata(), video);
-            downloadToFile(request.audioUrl(), request.sessdata(), audio);
-            ffmpegService.merge(video, audio, output);
+            downloadToFile(request.videoUrl(), request.sessdata(), video, request.jobId(), "后端正在下载视频流");
+            downloadToFile(request.audioUrl(), request.sessdata(), audio, request.jobId(), "后端正在下载音频流");
+            progressService.stage(request.jobId(), "ffmpeg 正在合并音视频");
+            ffmpegService.merge(video, audio, output, () -> progressService.isCanceled(request.jobId()));
+            progressService.stage(request.jobId(), "正在回传 MP4 文件");
             response.setStatus(HttpStatus.OK.value());
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION, contentDisposition(downloadName));
             response.setContentType("video/mp4");
             response.setHeader(HttpHeaders.CONTENT_LENGTH, String.valueOf(Files.size(output)));
-            Files.copy(output, response.getOutputStream());
+            progressService.start(request.jobId(), "正在回传 MP4 文件", Files.size(output));
+            try (InputStream body = Files.newInputStream(output)) {
+                copyWithProgress(body, response.getOutputStream(), request.jobId());
+            }
+            progressService.complete(request.jobId(), "下载完成");
         } finally {
             deleteQuietly(output);
             deleteQuietly(audio);
@@ -85,11 +107,12 @@ public class DownloadService {
         }
     }
 
-    private void downloadToFile(String url, String sessdata, Path path) throws IOException, InterruptedException {
+    private void downloadToFile(String url, String sessdata, Path path, String jobId, String stage) throws IOException, InterruptedException {
         HttpResponse<InputStream> remote = send(url, sessdata);
         ensureSuccess(remote.statusCode());
-        try (InputStream body = remote.body()) {
-            Files.copy(body, path);
+        progressService.start(jobId, stage, contentLength(remote));
+        try (InputStream body = remote.body(); OutputStream output = Files.newOutputStream(path)) {
+            copyWithProgress(body, output, jobId);
         }
     }
 
@@ -108,6 +131,35 @@ public class DownloadService {
         if (statusCode < 200 || statusCode >= 300) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "下载上游视频流失败，HTTP " + statusCode);
         }
+    }
+
+    private long copyWithProgress(InputStream input, OutputStream output, String jobId) throws IOException {
+        byte[] buffer = new byte[1024 * 128];
+        long copied = 0;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            if (progressService.isCanceled(jobId)) {
+                throw new IOException("下载已取消");
+            }
+            output.write(buffer, 0, read);
+            copied += read;
+            progressService.received(jobId, copied);
+        }
+        output.flush();
+        return copied;
+    }
+
+    private long contentLength(HttpResponse<?> response) {
+        return response.headers()
+                .firstValue(HttpHeaders.CONTENT_LENGTH)
+                .flatMap(value -> {
+                    try {
+                        return java.util.Optional.of(Long.parseLong(value));
+                    } catch (NumberFormatException ignored) {
+                        return java.util.Optional.empty();
+                    }
+                })
+                .orElse(0L);
     }
 
     private void validateBiliVideoUrl(String url) {

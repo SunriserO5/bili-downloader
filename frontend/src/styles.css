@@ -166,6 +166,55 @@ button:disabled {
   color: #b42318;
 }
 
+.progress-panel {
+  border: 1px solid #c9d3df;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 14px;
+  margin: 12px 0;
+}
+
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  color: #364152;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.progress-track {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e6ebf1;
+}
+
+.progress-bar {
+  height: 100%;
+  border-radius: inherit;
+  background: #0f7b55;
+  transition: width 180ms ease;
+}
+
+.progress-track.indeterminate .progress-bar {
+  position: absolute;
+  left: -38%;
+  animation: progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  from {
+    left: -38%;
+  }
+
+  to {
+    left: 100%;
+  }
+}
+
 .video {
   display: grid;
   grid-template-columns: 240px 1fr;

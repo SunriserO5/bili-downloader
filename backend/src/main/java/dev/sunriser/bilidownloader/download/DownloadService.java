@@ -12,9 +12,11 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -48,7 +50,7 @@ public class DownloadService {
         HttpResponse<InputStream> remote = send(request.videoUrl(), request.sessdata());
         ensureSuccess(remote.statusCode());
         response.setStatus(HttpStatus.OK.value());
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename(request.filename()) + "\"");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, contentDisposition(filename(request.filename())));
         response.setContentType(remote.headers().firstValue("content-type").orElse("application/octet-stream"));
         remote.headers().firstValue("content-length").ifPresent(length -> response.setHeader(HttpHeaders.CONTENT_LENGTH, length));
         try (InputStream body = remote.body()) {
@@ -64,13 +66,14 @@ public class DownloadService {
         Files.createDirectories(dir);
         Path video = dir.resolve("video.m4s");
         Path audio = dir.resolve("audio.m4s");
-        Path output = dir.resolve(filename(request.filename()));
+        Path output = dir.resolve("output.mp4");
+        String downloadName = filename(request.filename());
         try {
             downloadToFile(request.videoUrl(), request.sessdata(), video);
             downloadToFile(request.audioUrl(), request.sessdata(), audio);
             ffmpegService.merge(video, audio, output);
             response.setStatus(HttpStatus.OK.value());
-            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + output.getFileName() + "\"");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, contentDisposition(downloadName));
             response.setContentType("video/mp4");
             response.setHeader(HttpHeaders.CONTENT_LENGTH, String.valueOf(Files.size(output)));
             Files.copy(output, response.getOutputStream());
@@ -122,6 +125,12 @@ public class DownloadService {
             name += ".mp4";
         }
         return name;
+    }
+
+    private String contentDisposition(String name) {
+        String encoded = URLEncoder.encode(name, StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        return "attachment; filename=\"download.mp4\"; filename*=UTF-8''" + encoded;
     }
 
     private void deleteQuietly(Path path) {

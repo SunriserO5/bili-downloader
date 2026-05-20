@@ -16,7 +16,10 @@ export default {
       qn: 80,
       busy: false,
       message: '',
-      error: ''
+      error: '',
+      downloadPhase: '',
+      downloadReceived: 0,
+      downloadTotal: 0
     }
   },
   computed: {
@@ -36,6 +39,16 @@ export default {
       if (!this.streams) return false
       if (this.streams.requiresMerge) return Boolean(this.selectedVideo && this.selectedAudio)
       return Boolean(this.selectedDirect || this.selectedVideo)
+    },
+    downloadPercent() {
+      if (!this.downloadTotal) return 0
+      return Math.min(100, Math.round((this.downloadReceived / this.downloadTotal) * 100))
+    },
+    downloadProgressText() {
+      if (!this.downloadTotal) {
+        return this.downloadReceived ? this.formatBytes(this.downloadReceived) : '准备中'
+      }
+      return `${this.downloadPercent}% · ${this.formatBytes(this.downloadReceived)} / ${this.formatBytes(this.downloadTotal)}`
     }
   },
   watch: {
@@ -103,6 +116,8 @@ export default {
       if (!video) return
 
       await this.run(async () => {
+        this.resetDownloadProgress()
+        this.downloadPhase = this.streams.requiresMerge ? '后端正在下载并合并音视频' : '正在连接视频流'
         const response = await fetch('/api/download', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -118,21 +133,67 @@ export default {
           const payload = contentType.includes('application/json') ? await response.json() : { error: await response.text() }
           throw new Error(payload.error || `下载失败：${response.status}`)
         }
-        const blob = await response.blob()
         const name = this.filenameFromDisposition(response.headers.get('content-disposition')) || 'download.mp4'
+        this.downloadTotal = Number(response.headers.get('content-length')) || 0
+        this.downloadPhase = '正在接收文件'
+        const blob = await this.blobWithProgress(response)
         const objectUrl = URL.createObjectURL(blob)
         const link = document.createElement('a')
         link.href = objectUrl
         link.download = name
         link.click()
         URL.revokeObjectURL(objectUrl)
-        this.message = '下载已开始'
+        this.downloadPhase = '文件已交给浏览器保存'
+        this.message = '下载完成'
       })
+    },
+    async blobWithProgress(response) {
+      if (!response.body) {
+        const blob = await response.blob()
+        this.downloadReceived = blob.size
+        return blob
+      }
+
+      const reader = response.body.getReader()
+      const chunks = []
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+        this.downloadReceived += value.length
+      }
+      return new Blob(chunks, {
+        type: response.headers.get('content-type') || 'application/octet-stream'
+      })
+    },
+    resetDownloadProgress() {
+      this.downloadPhase = ''
+      this.downloadReceived = 0
+      this.downloadTotal = 0
+    },
+    formatBytes(bytes) {
+      if (!bytes) return '0 B'
+      const units = ['B', 'KB', 'MB', 'GB']
+      const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+      const value = bytes / 1024 ** index
+      return `${value >= 10 || index === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`
     },
     filenameFromDisposition(header) {
       if (!header) return ''
-      const match = header.match(/filename="([^"]+)"/)
-      return match?.[1] || ''
+      const encodedMatch = header.match(/filename\*=([^;]+)/i)
+      if (encodedMatch) {
+        const value = encodedMatch[1].trim().replace(/^"|"$/g, '')
+        const encodedName = value.replace(/^UTF-8''/i, '')
+        try {
+          return decodeURIComponent(encodedName)
+        } catch {
+          return encodedName
+        }
+      }
+
+      const fallbackMatch = header.match(/filename="([^"]+)"/i)
+      const fallback = fallbackMatch?.[1] || ''
+      return fallback.startsWith('=?') ? '' : fallback
     },
     async run(task) {
       this.busy = true
@@ -144,6 +205,9 @@ export default {
         this.error = error.message || '操作失败'
       } finally {
         this.busy = false
+        if (this.error) {
+          this.downloadPhase = ''
+        }
       }
     }
   }
@@ -180,6 +244,15 @@ export default {
 
     <p v-if="message" class="notice">{{ message }}</p>
     <p v-if="error" class="error">{{ error }}</p>
+    <section v-if="downloadPhase" class="progress-panel">
+      <div class="progress-meta">
+        <span>{{ downloadPhase }}</span>
+        <span>{{ downloadProgressText }}</span>
+      </div>
+      <div class="progress-track" :class="{ indeterminate: busy && !downloadTotal }">
+        <div class="progress-bar" :style="{ width: downloadTotal ? downloadPercent + '%' : '38%' }"></div>
+      </div>
+    </section>
 
     <section v-if="parsed" class="video">
       <img v-if="parsed.cover" :src="parsed.cover" alt="" />
